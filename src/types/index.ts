@@ -1,11 +1,16 @@
 export interface StreetSegment {
   id: string;
+  walkId?: string;
   name: string;
   borough: number;
   communityDistrict?: string;
   electionDistrict?: string;
   geometry: [number, number][];
   lengthFt: number;
+}
+
+export function getStreetWalkId(street: StreetSegment): string {
+  return street.walkId ?? street.id;
 }
 
 export interface WalkedState {

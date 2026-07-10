@@ -1,4 +1,4 @@
-import { StreetSegment, BoroughStats, OverallStats, BOROUGH_NAMES } from '../types';
+import { StreetSegment, BoroughStats, OverallStats, BOROUGH_NAMES, getStreetWalkId } from '../types';
 
 export function calculateOverallStats(
   streets: StreetSegment[],
@@ -10,7 +10,7 @@ export function calculateOverallStats(
 
   for (const street of streets) {
     totalLength += street.lengthFt;
-    if (walkedIds.has(street.id)) {
+    if (walkedIds.has(getStreetWalkId(street))) {
       walkedCount++;
       walkedLength += street.lengthFt;
     }
@@ -40,7 +40,7 @@ export function calculateBoroughStats(
     if (b >= 1 && b <= 5) {
       boroughData[b].total++;
       boroughData[b].totalLen += street.lengthFt;
-      if (walkedIds.has(street.id)) {
+      if (walkedIds.has(getStreetWalkId(street))) {
         boroughData[b].walked++;
         boroughData[b].walkedLen += street.lengthFt;
       }

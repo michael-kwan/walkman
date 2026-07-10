@@ -13,6 +13,10 @@ html, body, #root {
   width: 100%;
 }
 
+.street-canvas-layer {
+  pointer-events: auto;
+}
+
 .street-tooltip {
   background: white;
   border: none;

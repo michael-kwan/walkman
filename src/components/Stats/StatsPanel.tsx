@@ -11,7 +11,7 @@ interface StatsPanelProps {
 
 export function StatsPanel({ darkMode, onToggleDarkMode }: StatsPanelProps) {
   const { walkedIds, undo, redo, canUndo, canRedo, lastAction } = useWalkedStreets();
-  const { streets, dbReady, cachedCount, clearCache } = useStreetData();
+  const { streets, dbReady, storageMode, cachedCount, clearCache } = useStreetData();
 
   const overallStats = useMemo(
     () => calculateOverallStats(streets, walkedIds),
@@ -105,7 +105,8 @@ export function StatsPanel({ darkMode, onToggleDarkMode }: StatsPanelProps) {
       <div className="mt-4 pt-4 border-t border-gray-200 dark:border-gray-700">
         <div className="text-xs text-gray-400 dark:text-gray-500 space-y-1">
           <p>Database: {dbReady ? 'Ready' : 'Initializing...'}</p>
-          <p>Cached: {cachedCount.toLocaleString()} segments</p>
+          <p>Cache: {storageMode === 'indexeddb' ? 'Street tiles' : 'Session memory'}</p>
+          <p>Cached: {cachedCount.toLocaleString()} tiles</p>
         </div>
         {cachedCount > 0 && (
           <button
