@@ -5,12 +5,38 @@ export interface StreetSegment {
   borough: number;
   communityDistrict?: string;
   electionDistrict?: string;
+  fromNodeId?: string;
+  toNodeId?: string;
+  fromNodeLevel?: string;
+  toNodeLevel?: string;
   geometry: [number, number][];
   lengthFt: number;
 }
 
+export interface StreetSummary {
+  id: string;
+  name: string;
+  borough: number;
+  lengthFt: number;
+  segmentCount?: number;
+  hydrated?: boolean;
+}
+
 export function getStreetWalkId(street: StreetSegment): string {
   return street.walkId ?? street.id;
+}
+
+export function getStreetSummary(street: StreetSegment): StreetSummary {
+  const id = getStreetWalkId(street);
+
+  return {
+    id,
+    name: street.name,
+    borough: street.borough,
+    lengthFt: street.lengthFt,
+    segmentCount: 1,
+    hydrated: id.startsWith('m:'),
+  };
 }
 
 export interface WalkedState {
@@ -27,17 +53,19 @@ export interface HistoryEntry {
 
 export interface AppState {
   walkedIds: Set<string>;
+  walkedStreetSummaries: Map<string, StreetSummary>;
   history: HistoryEntry[];
   historyIndex: number;
   lastUpdated: string;
 }
 
 export type AppAction =
-  | { type: 'TOGGLE_STREET'; streetId: string; streetName: string }
+  | { type: 'TOGGLE_STREET'; street: StreetSegment }
   | { type: 'UNDO' }
   | { type: 'REDO' }
-  | { type: 'LOAD'; walkedIds: string[] }
-  | { type: 'MERGE'; walkedIds: string[] }
+  | { type: 'LOAD'; walkedIds: string[]; streetSummaries?: StreetSummary[] }
+  | { type: 'MERGE'; walkedIds: string[]; streetSummaries?: StreetSummary[] }
+  | { type: 'REGISTER_STREET_SUMMARIES'; streetSummaries: StreetSummary[] }
   | { type: 'CLEAR' };
 
 export const BOROUGH_NAMES: Record<number, string> = {

@@ -1,14 +1,16 @@
 import { useRef, useState } from 'react';
+import { StreetSummary } from '../../types';
 import { useWalkedStreets } from '../../context/WalkedStreetsContext';
 import { parseImportFile } from '../../utils/storage';
 import {
   MatchProgress,
+  parseLocationImportFile,
   matchLocationPointsToStreets,
-  parseGoogleLocationPoints,
 } from '../../services/locationImport';
 
 interface PendingImport {
   walkedIds: string[];
+  streetSummaries: StreetSummary[];
   summary: string;
   allowReplace: boolean;
 }
@@ -37,8 +39,9 @@ export function ImportButton() {
 
       if (walkedIds) {
         setPendingImport({
-          walkedIds,
-          summary: `Found ${walkedIds.length.toLocaleString()} walked streets.`,
+          walkedIds: walkedIds.walkedIds,
+          streetSummaries: walkedIds.streetSummaries,
+          summary: `Found ${walkedIds.walkedIds.length.toLocaleString()} walked streets.`,
           allowReplace: true,
         });
         setShowMergeOption(true);
@@ -46,30 +49,31 @@ export function ImportButton() {
         return;
       }
 
-      const locationPoints = parseGoogleLocationPoints(content);
-      if (!locationPoints) {
+      const locationImport = parseLocationImportFile(content, file.name);
+      if (!locationImport) {
         setProcessingStatus(null);
         alert('Invalid file format');
         return;
       }
 
       try {
-        setProcessingStatus(`Found ${locationPoints.length.toLocaleString()} NYC location points. Matching streets...`);
-        const matchedIds = await matchLocationPointsToStreets(locationPoints, (progress: MatchProgress) => {
+        setProcessingStatus(`Found ${locationImport.points.length.toLocaleString()} NYC location points. Matching streets...`);
+        const matched = await matchLocationPointsToStreets(locationImport.points, (progress: MatchProgress) => {
           setProcessingStatus(
             `Matched ${progress.matchedCount.toLocaleString()} streets from ${progress.processedPoints.toLocaleString()} / ${progress.totalPoints.toLocaleString()} points...`
           );
         });
 
         setPendingImport({
-          walkedIds: matchedIds,
-          summary: `Matched ${matchedIds.length.toLocaleString()} street segments from ${locationPoints.length.toLocaleString()} NYC location points.`,
+          walkedIds: matched.walkedIds,
+          streetSummaries: matched.streetSummaries,
+          summary: `Matched ${matched.walkedIds.length.toLocaleString()} streets from ${locationImport.points.length.toLocaleString()} ${locationImport.sourceLabel} points.`,
           allowReplace: false,
         });
         setShowMergeOption(true);
       } catch (error) {
-        console.error('Failed to import Google location data:', error);
-        alert(error instanceof Error ? error.message : 'Failed to import Google location data');
+        console.error('Failed to import location data:', error);
+        alert(error instanceof Error ? error.message : 'Failed to import location data');
       } finally {
         setProcessingStatus(null);
       }
@@ -86,7 +90,7 @@ export function ImportButton() {
 
   const handleReplace = () => {
     if (pendingImport) {
-      loadData(pendingImport.walkedIds);
+      loadData(pendingImport.walkedIds, pendingImport.streetSummaries);
       setPendingImport(null);
       setShowMergeOption(false);
     }
@@ -94,7 +98,7 @@ export function ImportButton() {
 
   const handleMerge = () => {
     if (pendingImport) {
-      mergeData(pendingImport.walkedIds);
+      mergeData(pendingImport.walkedIds, pendingImport.streetSummaries);
       setPendingImport(null);
       setShowMergeOption(false);
     }
@@ -111,7 +115,7 @@ export function ImportButton() {
         type="file"
         ref={fileInputRef}
         onChange={handleFileChange}
-        accept=".json"
+        accept=".json,.gpx,.xml,application/json,application/gpx+xml,text/xml"
         className="hidden"
       />
 

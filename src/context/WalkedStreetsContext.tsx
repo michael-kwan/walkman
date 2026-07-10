@@ -1,16 +1,27 @@
-import React, { createContext, useContext, useReducer, useEffect, useCallback } from 'react';
-import { AppState, AppAction, HistoryEntry } from '../types';
+import React, { createContext, useContext, useReducer, useEffect, useCallback, useRef } from 'react';
+import {
+  AppState,
+  AppAction,
+  HistoryEntry,
+  StreetSegment,
+  StreetSummary,
+  getStreetSummary,
+  getStreetWalkId,
+} from '../types';
 import { saveToLocalStorage, loadFromLocalStorage } from '../utils/storage';
+import { fetchStreetSummariesForWalkIds } from '../services/streetStats';
 
 interface WalkedStreetsContextValue {
   walkedIds: Set<string>;
-  toggleStreet: (streetId: string, streetName: string) => void;
+  walkedStreetSummaries: Map<string, StreetSummary>;
+  toggleStreet: (street: StreetSegment) => void;
   undo: () => void;
   redo: () => void;
   canUndo: boolean;
   canRedo: boolean;
-  loadData: (walkedIds: string[]) => void;
-  mergeData: (walkedIds: string[]) => void;
+  loadData: (walkedIds: string[], streetSummaries?: StreetSummary[]) => void;
+  mergeData: (walkedIds: string[], streetSummaries?: StreetSummary[]) => void;
+  registerStreetSummaries: (streetSummaries: StreetSummary[]) => void;
   clearData: () => void;
   lastAction: HistoryEntry | null;
 }
@@ -23,20 +34,25 @@ function reducer(state: AppState, action: AppAction): AppState {
   switch (action.type) {
     case 'TOGGLE_STREET': {
       const newWalkedIds = new Set(state.walkedIds);
-      const wasWalked = newWalkedIds.has(action.streetId);
+      const streetId = getStreetWalkId(action.street);
+      const wasWalked = newWalkedIds.has(streetId);
+      const walkedStreetSummaries = mergeStreetSummaries(
+        state.walkedStreetSummaries,
+        [getStreetSummary(action.street)]
+      );
 
       if (wasWalked) {
-        newWalkedIds.delete(action.streetId);
+        newWalkedIds.delete(streetId);
       } else {
-        newWalkedIds.add(action.streetId);
+        newWalkedIds.add(streetId);
       }
 
       const newHistory = state.history.slice(0, state.historyIndex + 1);
       newHistory.push({
         walkedIds: Array.from(newWalkedIds),
         action: wasWalked ? 'remove' : 'add',
-        streetId: action.streetId,
-        streetName: action.streetName,
+        streetId,
+        streetName: action.street.name,
       });
 
       if (newHistory.length > MAX_HISTORY) {
@@ -45,6 +61,7 @@ function reducer(state: AppState, action: AppAction): AppState {
 
       return {
         walkedIds: newWalkedIds,
+        walkedStreetSummaries,
         history: newHistory,
         historyIndex: newHistory.length - 1,
         lastUpdated: new Date().toISOString(),
@@ -79,6 +96,7 @@ function reducer(state: AppState, action: AppAction): AppState {
       const walkedIds = new Set(action.walkedIds);
       return {
         walkedIds,
+        walkedStreetSummaries: mergeStreetSummaries(new Map(), action.streetSummaries || []),
         history: [{ walkedIds: action.walkedIds, action: 'add', streetId: '', streetName: 'Loaded data' }],
         historyIndex: 0,
         lastUpdated: new Date().toISOString(),
@@ -88,6 +106,10 @@ function reducer(state: AppState, action: AppAction): AppState {
     case 'MERGE': {
       const merged = new Set([...state.walkedIds, ...action.walkedIds]);
       const newHistory = [...state.history];
+      const walkedStreetSummaries = mergeStreetSummaries(
+        state.walkedStreetSummaries,
+        action.streetSummaries || []
+      );
       newHistory.push({
         walkedIds: Array.from(merged),
         action: 'add',
@@ -96,8 +118,22 @@ function reducer(state: AppState, action: AppAction): AppState {
       });
       return {
         walkedIds: merged,
+        walkedStreetSummaries,
         history: newHistory,
         historyIndex: newHistory.length - 1,
+        lastUpdated: new Date().toISOString(),
+      };
+    }
+
+    case 'REGISTER_STREET_SUMMARIES': {
+      if (action.streetSummaries.length === 0) return state;
+
+      return {
+        ...state,
+        walkedStreetSummaries: mergeStreetSummaries(
+          state.walkedStreetSummaries,
+          action.streetSummaries
+        ),
         lastUpdated: new Date().toISOString(),
       };
     }
@@ -105,6 +141,7 @@ function reducer(state: AppState, action: AppAction): AppState {
     case 'CLEAR': {
       return {
         walkedIds: new Set(),
+        walkedStreetSummaries: state.walkedStreetSummaries,
         history: [{ walkedIds: [], action: 'remove', streetId: '', streetName: 'Cleared all' }],
         historyIndex: 0,
         lastUpdated: new Date().toISOString(),
@@ -118,10 +155,11 @@ function reducer(state: AppState, action: AppAction): AppState {
 
 function getInitialState(): AppState {
   const loaded = loadFromLocalStorage();
-  const walkedIds = loaded ? new Set(loaded) : new Set<string>();
+  const walkedIds = loaded ? new Set(loaded.walkedIds) : new Set<string>();
   return {
     walkedIds,
-    history: [{ walkedIds: loaded || [], action: 'add', streetId: '', streetName: 'Initial load' }],
+    walkedStreetSummaries: mergeStreetSummaries(new Map(), loaded?.streetSummaries || []),
+    history: [{ walkedIds: loaded?.walkedIds || [], action: 'add', streetId: '', streetName: 'Initial load' }],
     historyIndex: 0,
     lastUpdated: new Date().toISOString(),
   };
@@ -129,10 +167,44 @@ function getInitialState(): AppState {
 
 export function WalkedStreetsProvider({ children }: { children: React.ReactNode }) {
   const [state, dispatch] = useReducer(reducer, null, getInitialState);
+  const summaryHydrationInFlight = useRef(new Set<string>());
 
   useEffect(() => {
-    saveToLocalStorage(state.walkedIds);
-  }, [state.walkedIds]);
+    saveToLocalStorage(state.walkedIds, state.walkedStreetSummaries);
+  }, [state.walkedIds, state.walkedStreetSummaries]);
+
+  useEffect(() => {
+    const missingIds = Array.from(state.walkedIds).filter(id => {
+      const summary = state.walkedStreetSummaries.get(id);
+      return (!summary || !summary.hydrated) && !summaryHydrationInFlight.current.has(id);
+    });
+
+    if (missingIds.length === 0) return;
+
+    for (const id of missingIds) {
+      summaryHydrationInFlight.current.add(id);
+    }
+
+    let cancelled = false;
+    fetchStreetSummariesForWalkIds(missingIds)
+      .then(streetSummaries => {
+        if (!cancelled && streetSummaries.length > 0) {
+          dispatch({ type: 'REGISTER_STREET_SUMMARIES', streetSummaries });
+        }
+      })
+      .catch(error => {
+        console.warn('Failed to hydrate walked street summaries:', error);
+      })
+      .finally(() => {
+        for (const id of missingIds) {
+          summaryHydrationInFlight.current.delete(id);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [state.walkedIds, state.walkedStreetSummaries]);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -151,14 +223,27 @@ export function WalkedStreetsProvider({ children }: { children: React.ReactNode 
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, []);
 
-  const toggleStreet = useCallback((streetId: string, streetName: string) => {
-    dispatch({ type: 'TOGGLE_STREET', streetId, streetName });
+  const toggleStreet = useCallback((street: StreetSegment) => {
+    dispatch({ type: 'TOGGLE_STREET', street });
   }, []);
 
   const undo = useCallback(() => dispatch({ type: 'UNDO' }), []);
   const redo = useCallback(() => dispatch({ type: 'REDO' }), []);
-  const loadData = useCallback((walkedIds: string[]) => dispatch({ type: 'LOAD', walkedIds }), []);
-  const mergeData = useCallback((walkedIds: string[]) => dispatch({ type: 'MERGE', walkedIds }), []);
+  const loadData = useCallback(
+    (walkedIds: string[], streetSummaries?: StreetSummary[]) => {
+      dispatch({ type: 'LOAD', walkedIds, streetSummaries });
+    },
+    []
+  );
+  const mergeData = useCallback(
+    (walkedIds: string[], streetSummaries?: StreetSummary[]) => {
+      dispatch({ type: 'MERGE', walkedIds, streetSummaries });
+    },
+    []
+  );
+  const registerStreetSummaries = useCallback((streetSummaries: StreetSummary[]) => {
+    dispatch({ type: 'REGISTER_STREET_SUMMARIES', streetSummaries });
+  }, []);
   const clearData = useCallback(() => dispatch({ type: 'CLEAR' }), []);
 
   const canUndo = state.historyIndex > 0;
@@ -169,6 +254,7 @@ export function WalkedStreetsProvider({ children }: { children: React.ReactNode 
     <WalkedStreetsContext.Provider
       value={{
         walkedIds: state.walkedIds,
+        walkedStreetSummaries: state.walkedStreetSummaries,
         toggleStreet,
         undo,
         redo,
@@ -176,6 +262,7 @@ export function WalkedStreetsProvider({ children }: { children: React.ReactNode 
         canRedo,
         loadData,
         mergeData,
+        registerStreetSummaries,
         clearData,
         lastAction,
       }}
@@ -183,6 +270,32 @@ export function WalkedStreetsProvider({ children }: { children: React.ReactNode 
       {children}
     </WalkedStreetsContext.Provider>
   );
+}
+
+function mergeStreetSummaries(
+  current: Map<string, StreetSummary>,
+  streetSummaries: StreetSummary[]
+): Map<string, StreetSummary> {
+  if (streetSummaries.length === 0) return current;
+
+  const merged = new Map(current);
+
+  for (const summary of streetSummaries) {
+    const existing = merged.get(summary.id);
+    if (!existing || summary.lengthFt > existing.lengthFt || (summary.hydrated && !existing.hydrated)) {
+      merged.set(summary.id, summary);
+    } else if (existing.lengthFt === summary.lengthFt) {
+      merged.set(summary.id, {
+        ...existing,
+        name: existing.name || summary.name,
+        borough: existing.borough || summary.borough,
+        segmentCount: Math.max(existing.segmentCount || 1, summary.segmentCount || 1),
+        hydrated: existing.hydrated || summary.hydrated,
+      });
+    }
+  }
+
+  return merged;
 }
 
 export function useWalkedStreets() {

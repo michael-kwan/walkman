@@ -1,24 +1,19 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
-import { StreetSegment } from '../types';
 import {
   MapBounds,
   clearTileCache,
   getCachedTileCount,
-  getStreetsForBounds,
 } from '../services/streetTiles';
-
-interface PendingRequest {
-  bounds: MapBounds;
-  zoom: number;
-}
+import { GlobalStreetStats, getGlobalStreetStats } from '../services/streetStats';
 
 interface StreetDataContextValue {
-  streets: StreetSegment[];
   loading: boolean;
   error: string | null;
   dbReady: boolean;
   storageMode: 'indexeddb';
   cachedCount: number;
+  globalStats: GlobalStreetStats | null;
+  loadingStats: boolean;
   updateBounds: (bounds: MapBounds, zoom: number) => void;
   clearCache: () => Promise<void>;
 }
@@ -26,13 +21,12 @@ interface StreetDataContextValue {
 const StreetDataContext = createContext<StreetDataContextValue | null>(null);
 
 export function StreetDataProvider({ children }: { children: React.ReactNode }) {
-  const [streets, setStreets] = useState<StreetSegment[]>([]);
-  const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [dbReady, setDbReady] = useState(false);
   const [cachedCount, setCachedCount] = useState(0);
-  const isFetching = useRef(false);
-  const pendingRequest = useRef<PendingRequest | null>(null);
+  const [globalStats, setGlobalStats] = useState<GlobalStreetStats | null>(null);
+  const [loadingStats, setLoadingStats] = useState(false);
+  const cachedCountTimer = useRef<number | null>(null);
 
   useEffect(() => {
     async function init() {
@@ -48,63 +42,75 @@ export function StreetDataProvider({ children }: { children: React.ReactNode }) 
     init();
   }, []);
 
-  const loadStreets = useCallback(async () => {
-    if (!dbReady || isFetching.current) return;
+  useEffect(() => {
+    let cancelled = false;
 
-    isFetching.current = true;
-    setLoading(true);
-    setError(null);
-
-    try {
-      while (pendingRequest.current) {
-        const request = pendingRequest.current;
-        pendingRequest.current = null;
-        const visibleStreets = await getStreetsForBounds(request.bounds, request.zoom);
-
-        if (!pendingRequest.current) {
-          setStreets(visibleStreets);
-          setCachedCount(await getCachedTileCount());
+    async function loadGlobalStats() {
+      setLoadingStats(true);
+      try {
+        const stats = await getGlobalStreetStats();
+        if (!cancelled) {
+          setGlobalStats(stats);
+        }
+      } catch (e) {
+        console.error('Failed to load citywide street stats:', e);
+        if (!cancelled) {
+          setError(e instanceof Error ? e.message : 'Failed to load citywide street stats');
+        }
+      } finally {
+        if (!cancelled) {
+          setLoadingStats(false);
         }
       }
-    } catch (e) {
-      console.error('Failed to load street tiles:', e);
-      setError(e instanceof Error ? e.message : 'Failed to load street tiles');
-    } finally {
-      setLoading(false);
-      isFetching.current = false;
-
-      if (pendingRequest.current) {
-        loadStreets();
-      }
     }
-  }, [dbReady]);
+
+    loadGlobalStats();
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
-    if (dbReady && pendingRequest.current) {
-      loadStreets();
-    }
-  }, [dbReady, loadStreets]);
+    return () => {
+      if (cachedCountTimer.current !== null) {
+        window.clearTimeout(cachedCountTimer.current);
+      }
+    };
+  }, []);
 
-  const updateBounds = useCallback((bounds: MapBounds, zoom: number) => {
-    pendingRequest.current = { bounds, zoom };
-    loadStreets();
-  }, [loadStreets]);
+  const updateBounds = useCallback((_bounds: MapBounds, _zoom: number) => {
+    if (!dbReady) return;
+    if (cachedCountTimer.current !== null) {
+      window.clearTimeout(cachedCountTimer.current);
+    }
+
+    cachedCountTimer.current = window.setTimeout(async () => {
+      try {
+        setCachedCount(await getCachedTileCount());
+      } catch (e) {
+        console.warn('Failed to refresh cached tile count:', e);
+      } finally {
+        cachedCountTimer.current = null;
+      }
+    }, 700);
+  }, [dbReady]);
 
   const clearCache = useCallback(async () => {
     await clearTileCache();
-    setStreets([]);
     setCachedCount(0);
   }, []);
 
   return (
     <StreetDataContext.Provider
       value={{
-        streets,
-        loading,
+        loading: false,
         error,
         dbReady,
         storageMode: 'indexeddb',
         cachedCount,
+        globalStats,
+        loadingStats,
         updateBounds,
         clearCache,
       }}

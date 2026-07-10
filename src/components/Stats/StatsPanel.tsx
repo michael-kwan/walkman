@@ -1,7 +1,11 @@
 import { useMemo } from 'react';
 import { useWalkedStreets } from '../../context/WalkedStreetsContext';
 import { useStreetData } from '../../context/StreetDataContext';
-import { calculateOverallStats, calculateBoroughStats, formatDistance } from '../../utils/stats';
+import {
+  calculateStableBoroughStats,
+  calculateStableOverallStats,
+} from '../../services/streetStats';
+import { formatDistance } from '../../utils/stats';
 import { BoroughStats } from './BoroughStats';
 
 interface StatsPanelProps {
@@ -10,17 +14,17 @@ interface StatsPanelProps {
 }
 
 export function StatsPanel({ darkMode, onToggleDarkMode }: StatsPanelProps) {
-  const { walkedIds, undo, redo, canUndo, canRedo, lastAction } = useWalkedStreets();
-  const { streets, dbReady, storageMode, cachedCount, clearCache } = useStreetData();
+  const { walkedIds, walkedStreetSummaries, undo, redo, canUndo, canRedo, lastAction } = useWalkedStreets();
+  const { dbReady, storageMode, cachedCount, clearCache, globalStats, loadingStats } = useStreetData();
 
   const overallStats = useMemo(
-    () => calculateOverallStats(streets, walkedIds),
-    [streets, walkedIds]
+    () => calculateStableOverallStats(walkedIds, walkedStreetSummaries, globalStats),
+    [walkedIds, walkedStreetSummaries, globalStats]
   );
 
   const boroughStats = useMemo(
-    () => calculateBoroughStats(streets, walkedIds),
-    [streets, walkedIds]
+    () => calculateStableBoroughStats(walkedIds, walkedStreetSummaries, globalStats),
+    [walkedIds, walkedStreetSummaries, globalStats]
   );
 
   return (
@@ -105,6 +109,7 @@ export function StatsPanel({ darkMode, onToggleDarkMode }: StatsPanelProps) {
       <div className="mt-4 pt-4 border-t border-gray-200 dark:border-gray-700">
         <div className="text-xs text-gray-400 dark:text-gray-500 space-y-1">
           <p>Database: {dbReady ? 'Ready' : 'Initializing...'}</p>
+          <p>City totals: {loadingStats ? 'Loading...' : globalStats ? 'Ready' : 'Unavailable'}</p>
           <p>Cache: {storageMode === 'indexeddb' ? 'Street tiles' : 'Session memory'}</p>
           <p>Cached: {cachedCount.toLocaleString()} tiles</p>
         </div>

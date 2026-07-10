@@ -2,10 +2,10 @@ import { useWalkedStreets } from '../../context/WalkedStreetsContext';
 import { exportToFile } from '../../utils/storage';
 
 export function ExportButton() {
-  const { walkedIds } = useWalkedStreets();
+  const { walkedIds, walkedStreetSummaries } = useWalkedStreets();
 
   const handleExport = () => {
-    exportToFile(walkedIds);
+    exportToFile(walkedIds, walkedStreetSummaries);
   };
 
   return (

@@ -18,6 +18,10 @@ interface ArcGISFeature {
     NonPed?: string;
     LBoro?: number;
     RBoro?: number;
+    NodeIDFrom?: string;
+    NodeIDTo?: string;
+    NodeLevelF?: string;
+    NodeLevelT?: string;
     Shape__Length?: number;
     FeatureTyp?: string;
   };
@@ -42,24 +46,29 @@ export interface TileCoord {
   y: number;
 }
 
-const ARCGIS_API = 'https://services5.arcgis.com/GfwWNkhOj9bNBqoJ/arcgis/rest/services/LION/FeatureServer/0/query';
+export const ARCGIS_API = 'https://services5.arcgis.com/GfwWNkhOj9bNBqoJ/arcgis/rest/services/LION/FeatureServer/0/query';
 const ARCGIS_PAGE_SIZE = 2000;
-const DB_NAME = 'nyc-street-walker-tile-cache-v6';
+const DB_NAME = 'nyc-street-walker-tile-cache-v9';
 const OLD_DB_NAMES = [
   'nyc-street-walker-tile-cache-v1',
   'nyc-street-walker-tile-cache-v2',
   'nyc-street-walker-tile-cache-v3',
   'nyc-street-walker-tile-cache-v4',
   'nyc-street-walker-tile-cache-v5',
+  'nyc-street-walker-tile-cache-v6',
+  'nyc-street-walker-tile-cache-v7',
+  'nyc-street-walker-tile-cache-v8',
 ];
 const DB_VERSION = 1;
 const TILE_STORE = 'tiles';
 const MIN_DATA_ZOOM = 12;
 const MAX_DATA_ZOOM = 20;
-const WALKABLE_STREET_WHERE = "FeatureTyp IN ('0', '6') AND SegmentTyp <> 'G'";
+const MEMORY_TILE_LIMIT = 450;
+export const WALKABLE_STREET_WHERE = "FeatureTyp IN ('0', '6') AND SegmentTyp <> 'G'";
 
 let dbPromise: Promise<IDBDatabase> | null = null;
 const pendingTiles = new Map<string, Promise<StreetSegment[]>>();
+const memoryTiles = new Map<string, StreetSegment[]>();
 
 export function getDataTileZoom(mapZoom: number): number {
   return Math.max(MIN_DATA_ZOOM, Math.min(MAX_DATA_ZOOM, Math.round(mapZoom)));
@@ -93,54 +102,24 @@ export function getTileBounds({ z, x, y }: TileCoord): MapBounds {
   };
 }
 
-export function getTileCoordsForBounds(bounds: MapBounds, mapZoom: number): TileCoord[] {
-  const z = getDataTileZoom(mapZoom);
-  const scale = 2 ** z;
-  const northwest = latLngToTile(bounds.north, bounds.west, z);
-  const southeast = latLngToTile(bounds.south, bounds.east, z);
-  const minX = clampTileCoord(Math.min(northwest.x, southeast.x), scale);
-  const maxX = clampTileCoord(Math.max(northwest.x, southeast.x), scale);
-  const minY = clampTileCoord(Math.min(northwest.y, southeast.y), scale);
-  const maxY = clampTileCoord(Math.max(northwest.y, southeast.y), scale);
-  const coords: TileCoord[] = [];
-
-  for (let x = minX; x <= maxX; x++) {
-    for (let y = minY; y <= maxY; y++) {
-      coords.push({ z, x, y });
-    }
-  }
-
-  return coords;
-}
-
 export async function getStreetTile(coord: TileCoord): Promise<StreetSegment[]> {
   const key = getTileKey(coord);
+  const memoryTile = readMemoryTile(key);
+  if (memoryTile) return memoryTile;
+
   const pending = pendingTiles.get(key);
   if (pending) return pending;
 
-  const promise = loadStreetTile(coord).finally(() => {
-    pendingTiles.delete(key);
-  });
+  const promise = loadStreetTile(coord)
+    .then(streets => {
+      rememberMemoryTile(key, streets);
+      return streets;
+    })
+    .finally(() => {
+      pendingTiles.delete(key);
+    });
   pendingTiles.set(key, promise);
   return promise;
-}
-
-export async function getStreetsForBounds(
-  bounds: MapBounds,
-  mapZoom: number
-): Promise<StreetSegment[]> {
-  const tiles = await Promise.all(
-    getTileCoordsForBounds(bounds, mapZoom).map(coord => getStreetTile(coord))
-  );
-  const deduped = new Map<string, StreetSegment>();
-
-  for (const tile of tiles) {
-    for (const street of tile) {
-      deduped.set(street.id, street);
-    }
-  }
-
-  return Array.from(deduped.values());
 }
 
 export async function getCachedTileCount(): Promise<number> {
@@ -161,6 +140,9 @@ export async function clearTileCache(): Promise<void> {
     request.onsuccess = () => resolve();
     request.onerror = () => reject(request.error);
   });
+
+  pendingTiles.clear();
+  memoryTiles.clear();
 }
 
 async function loadStreetTile(coord: TileCoord): Promise<StreetSegment[]> {
@@ -257,7 +239,7 @@ async function fetchTileFromArcGIS(coord: TileCoord): Promise<StreetSegment[]> {
     offset += ARCGIS_PAGE_SIZE;
   }
 
-  return Array.from(streets.values());
+  return mergeGradeSeparatedStreetSegments(Array.from(streets.values()));
 }
 
 function createArcGISParams(bounds: MapBounds, zoom: number, resultOffset: number): URLSearchParams {
@@ -275,7 +257,7 @@ function createArcGISParams(bounds: MapBounds, zoom: number, resultOffset: numbe
     geometryType: 'esriGeometryEnvelope',
     inSR: '4326',
     spatialRel: 'esriSpatialRelIntersects',
-    outFields: 'OBJECTID,PhysicalID,SegmentID,Street,SAFStreetName,SegmentTyp,NonPed,LBoro,RBoro,FeatureTyp,Shape__Length',
+    outFields: 'OBJECTID,PhysicalID,SegmentID,Street,SAFStreetName,SegmentTyp,NonPed,LBoro,RBoro,NodeIDFrom,NodeIDTo,NodeLevelF,NodeLevelT,FeatureTyp,Shape__Length',
     returnGeometry: 'true',
     outSR: '4326',
     f: 'json',
@@ -298,14 +280,21 @@ function parseStreetFeature(feature: ArcGISFeature): StreetSegment | null {
   const geometry = parseGeometry(feature.geometry);
   if (geometry.length < 2) return null;
 
-  return {
+  const street: StreetSegment = {
     id: renderId,
-    walkId,
     name: attrs.Street?.trim() || attrs.SAFStreetName?.trim() || 'Unnamed Street',
     borough: attrs.LBoro || attrs.RBoro || 0,
     geometry,
     lengthFt: attrs.Shape__Length || 0,
   };
+
+  if (walkId !== renderId) street.walkId = walkId;
+  setOptionalString(street, 'fromNodeId', attrs.NodeIDFrom);
+  setOptionalString(street, 'toNodeId', attrs.NodeIDTo);
+  setOptionalNodeLevel(street, 'fromNodeLevel', attrs.NodeLevelF);
+  setOptionalNodeLevel(street, 'toNodeLevel', attrs.NodeLevelT);
+
+  return street;
 }
 
 function parseGeometry(geometry: { paths: number[][][] }): [number, number][] {
@@ -320,6 +309,248 @@ function parseGeometry(geometry: { paths: number[][][] }): [number, number][] {
   return points;
 }
 
+interface EndpointRef {
+  streetIndex: number;
+  side: 'from' | 'to';
+  nodeKey: string;
+}
+
+function mergeGradeSeparatedStreetSegments(streets: StreetSegment[]): StreetSegment[] {
+  const endpointRefs = new Map<string, EndpointRef[]>();
+
+  streets.forEach((street, streetIndex) => {
+    addEndpointRef(endpointRefs, street, streetIndex, 'from');
+    addEndpointRef(endpointRefs, street, streetIndex, 'to');
+  });
+
+  const adjacency = new Map<number, Set<number>>();
+
+  for (const refs of endpointRefs.values()) {
+    if (refs.length !== 2) continue;
+
+    const [first, second] = refs;
+    if (first.streetIndex === second.streetIndex) continue;
+
+    const firstStreet = streets[first.streetIndex];
+    const secondStreet = streets[second.streetIndex];
+    if (normalizeStreetName(firstStreet.name) !== normalizeStreetName(secondStreet.name)) continue;
+
+    addAdjacentStreet(adjacency, first.streetIndex, second.streetIndex);
+  }
+
+  if (adjacency.size === 0) return streets;
+
+  const merged: StreetSegment[] = [];
+  const visited = new Set<number>();
+
+  for (let i = 0; i < streets.length; i++) {
+    if (visited.has(i)) continue;
+
+    const component = collectStreetComponent(i, adjacency, visited);
+    if (component.length === 1) {
+      merged.push(streets[i]);
+    } else {
+      merged.push(mergeStreetComponent(component, streets));
+    }
+  }
+
+  return merged;
+}
+
+function addEndpointRef(
+  endpointRefs: Map<string, EndpointRef[]>,
+  street: StreetSegment,
+  streetIndex: number,
+  side: 'from' | 'to'
+): void {
+  const nodeKey = getStreetEndpointNodeKey(street, side);
+  if (!nodeKey) return;
+
+  const refs = endpointRefs.get(nodeKey);
+  const ref = { streetIndex, side, nodeKey };
+  if (refs) {
+    refs.push(ref);
+  } else {
+    endpointRefs.set(nodeKey, [ref]);
+  }
+}
+
+function addAdjacentStreet(adjacency: Map<number, Set<number>>, first: number, second: number): void {
+  const firstSet = adjacency.get(first) ?? new Set<number>();
+  const secondSet = adjacency.get(second) ?? new Set<number>();
+
+  firstSet.add(second);
+  secondSet.add(first);
+  adjacency.set(first, firstSet);
+  adjacency.set(second, secondSet);
+}
+
+function collectStreetComponent(
+  start: number,
+  adjacency: Map<number, Set<number>>,
+  visited: Set<number>
+): number[] {
+  const component: number[] = [];
+  const stack = [start];
+
+  while (stack.length > 0) {
+    const streetIndex = stack.pop();
+    if (streetIndex === undefined || visited.has(streetIndex)) continue;
+
+    visited.add(streetIndex);
+    component.push(streetIndex);
+
+    for (const next of adjacency.get(streetIndex) ?? []) {
+      if (!visited.has(next)) {
+        stack.push(next);
+      }
+    }
+  }
+
+  return component;
+}
+
+function mergeStreetComponent(component: number[], streets: StreetSegment[]): StreetSegment {
+  const componentSet = new Set(component);
+  const nodeEdges = new Map<string, number[]>();
+
+  for (const streetIndex of component) {
+    for (const side of ['from', 'to'] as const) {
+      const nodeKey = getStreetEndpointNodeKey(streets[streetIndex], side);
+      if (!nodeKey) continue;
+
+      const edges = nodeEdges.get(nodeKey);
+      if (edges) {
+        edges.push(streetIndex);
+      } else {
+        nodeEdges.set(nodeKey, [streetIndex]);
+      }
+    }
+  }
+
+  const firstStreet = streets[component[0]];
+  const startNode = getComponentStartNode(component, streets, nodeEdges);
+  const orderedGeometry = orderStreetComponentGeometry(componentSet, streets, nodeEdges, startNode);
+  const endpoints = getMergedEndpoints(startNode, orderedGeometry.endNode);
+  const sortedIds = component.map(index => streets[index].id).sort();
+
+  return {
+    id: `m:${sortedIds.join('.')}`,
+    name: firstStreet.name,
+    borough: firstStreet.borough,
+    fromNodeId: endpoints.fromNodeId,
+    toNodeId: endpoints.toNodeId,
+    fromNodeLevel: endpoints.fromNodeLevel,
+    toNodeLevel: endpoints.toNodeLevel,
+    geometry: orderedGeometry.geometry,
+    lengthFt: component.reduce((total, index) => total + streets[index].lengthFt, 0),
+  };
+}
+
+function getComponentStartNode(
+  component: number[],
+  streets: StreetSegment[],
+  nodeEdges: Map<string, number[]>
+): string {
+  for (const [nodeKey, edges] of nodeEdges) {
+    if (edges.length === 1) return nodeKey;
+  }
+
+  return getStreetEndpointNodeKey(streets[component[0]], 'from') ?? '';
+}
+
+function orderStreetComponentGeometry(
+  component: Set<number>,
+  streets: StreetSegment[],
+  nodeEdges: Map<string, number[]>,
+  startNode: string
+): { geometry: [number, number][]; endNode: string } {
+  const visited = new Set<number>();
+  const geometry: [number, number][] = [];
+  let currentNode = startNode;
+
+  while (visited.size < component.size) {
+    const nextStreetIndex = (nodeEdges.get(currentNode) ?? []).find(index => {
+      return component.has(index) && !visited.has(index);
+    });
+
+    if (nextStreetIndex === undefined) {
+      const fallbackIndex = Array.from(component).find(index => !visited.has(index));
+      if (fallbackIndex === undefined) break;
+
+      appendGeometry(geometry, streets[fallbackIndex].geometry);
+      visited.add(fallbackIndex);
+      currentNode = getStreetEndpointNodeKey(streets[fallbackIndex], 'to') ?? currentNode;
+      continue;
+    }
+
+    const street = streets[nextStreetIndex];
+    const fromNode = getStreetEndpointNodeKey(street, 'from');
+    const toNode = getStreetEndpointNodeKey(street, 'to');
+    const shouldReverse = toNode === currentNode;
+    const nextGeometry = shouldReverse ? [...street.geometry].reverse() : street.geometry;
+
+    appendGeometry(geometry, nextGeometry);
+    visited.add(nextStreetIndex);
+    currentNode = shouldReverse ? fromNode ?? currentNode : toNode ?? currentNode;
+  }
+
+  return { geometry, endNode: currentNode };
+}
+
+function appendGeometry(target: [number, number][], source: [number, number][]): void {
+  for (const point of source) {
+    const previous = target[target.length - 1];
+    if (previous && previous[0] === point[0] && previous[1] === point[1]) continue;
+    target.push(point);
+  }
+}
+
+function getMergedEndpoints(
+  fromNodeKey: string,
+  toNodeKey: string
+): Pick<StreetSegment, 'fromNodeId' | 'toNodeId' | 'fromNodeLevel' | 'toNodeLevel'> {
+  const fromNode = parseEndpointNodeKey(fromNodeKey);
+  const toNode = parseEndpointNodeKey(toNodeKey);
+  const endpoints: Pick<StreetSegment, 'fromNodeId' | 'toNodeId' | 'fromNodeLevel' | 'toNodeLevel'> = {};
+
+  if (fromNode) {
+    endpoints.fromNodeId = fromNode.id;
+    if (fromNode.level !== 'M') endpoints.fromNodeLevel = fromNode.level;
+  }
+
+  if (toNode) {
+    endpoints.toNodeId = toNode.id;
+    if (toNode.level !== 'M') endpoints.toNodeLevel = toNode.level;
+  }
+
+  return endpoints;
+}
+
+function getStreetEndpointNodeKey(street: StreetSegment, side: 'from' | 'to'): string | null {
+  const id = side === 'from' ? street.fromNodeId : street.toNodeId;
+  if (!id) return null;
+
+  return `${id}:${getStreetEndpointLevel(street, side)}`;
+}
+
+function getStreetEndpointLevel(street: StreetSegment, side: 'from' | 'to'): string {
+  return side === 'from'
+    ? street.fromNodeLevel ?? 'M'
+    : street.toNodeLevel ?? 'M';
+}
+
+function parseEndpointNodeKey(nodeKey: string): { id: string; level: string } | null {
+  const [id, level] = nodeKey.split(':');
+  if (!id || !level) return null;
+
+  return { id, level };
+}
+
+function normalizeStreetName(name: string): string {
+  return name.trim().toUpperCase().replace(/\s+/g, ' ');
+}
+
 function getMaxAllowableOffset(zoom: number): string {
   if (zoom <= 12) return '0.00006';
   if (zoom <= 13) return '0.00004';
@@ -331,6 +562,47 @@ function getMaxAllowableOffset(zoom: number): string {
 
 function getGeometryPrecision(zoom: number): string {
   return zoom >= 16 ? '6' : '5';
+}
+
+function readMemoryTile(key: string): StreetSegment[] | null {
+  const streets = memoryTiles.get(key);
+  if (!streets) return null;
+
+  memoryTiles.delete(key);
+  memoryTiles.set(key, streets);
+  return streets;
+}
+
+function rememberMemoryTile(key: string, streets: StreetSegment[]): void {
+  memoryTiles.set(key, streets);
+
+  while (memoryTiles.size > MEMORY_TILE_LIMIT) {
+    const oldestKey = memoryTiles.keys().next().value;
+    if (!oldestKey) break;
+    memoryTiles.delete(oldestKey);
+  }
+}
+
+function setOptionalString(
+  street: StreetSegment,
+  key: 'fromNodeId' | 'toNodeId',
+  value: string | undefined
+): void {
+  const trimmed = value?.trim();
+  if (trimmed) {
+    street[key] = trimmed;
+  }
+}
+
+function setOptionalNodeLevel(
+  street: StreetSegment,
+  key: 'fromNodeLevel' | 'toNodeLevel',
+  value: string | undefined
+): void {
+  const trimmed = value?.trim();
+  if (trimmed && trimmed !== 'M') {
+    street[key] = trimmed;
+  }
 }
 
 function clampTileCoord(value: number, scale: number): number {
