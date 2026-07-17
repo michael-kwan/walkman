@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef } from 'react';
 import { MapContainer as LeafletMap, TileLayer, useMap, useMapEvents } from 'react-leaflet';
 import 'leaflet/dist/leaflet.css';
-import { StreetTileLayer } from './StreetTileLayer';
+import { StreetWebGLLayer } from './StreetWebGLLayer';
 import { Controls } from './Controls';
 import { useStreetData } from '../../context/StreetDataContext';
 
@@ -78,7 +78,7 @@ export function MapContainerComponent({ darkMode }: MapContainerProps) {
           maxZoom={MAX_ZOOM}
         />
         <BoundsTracker />
-        <StreetTileLayer />
+        <StreetWebGLLayer />
         <Controls />
       </LeafletMap>
 

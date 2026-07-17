@@ -17,6 +17,10 @@ html, body, #root {
   pointer-events: auto;
 }
 
+.street-webgl-layer {
+  pointer-events: none;
+}
+
 .street-tooltip {
   background: white;
   border: none;
