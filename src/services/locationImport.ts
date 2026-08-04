@@ -1,4 +1,4 @@
-import { StreetSegment, StreetSummary, getStreetSummary, getStreetWalkId } from '../types';
+import { StreetSegment, StreetSummary, getStreetSummaries, getStreetWalkIds } from '../types';
 import { fetchStreetSummariesForWalkIds } from './streetStats';
 import { TileCoord, getStreetTile, getTileKey, latLngToTile } from './streetTiles';
 
@@ -157,9 +157,12 @@ export async function matchLocationPointsToStreets(
     for (const point of tilePoints) {
       const nearest = findNearestStreet(point, candidates);
       if (nearest) {
-        const walkId = getStreetWalkId(nearest);
-        matchedIds.add(walkId);
-        mergeMatchedSummary(matchedSummaries, getStreetSummary(nearest));
+        for (const walkId of getStreetWalkIds(nearest)) {
+          matchedIds.add(walkId);
+        }
+        for (const summary of getStreetSummaries(nearest)) {
+          mergeMatchedSummary(matchedSummaries, summary);
+        }
       }
       processedPoints++;
     }

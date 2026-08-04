@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useWalkedStreets } from '../../context/WalkedStreetsContext';
 import { useStreetData } from '../../context/StreetDataContext';
 import {
@@ -7,15 +7,18 @@ import {
 } from '../../services/streetStats';
 import { formatDistance } from '../../utils/stats';
 import { BoroughStats } from './BoroughStats';
+import { CitiBikeStats } from './CitiBikeStats';
 
 interface StatsPanelProps {
   darkMode: boolean;
   onToggleDarkMode: () => void;
+  onCollapse: () => void;
 }
 
-export function StatsPanel({ darkMode, onToggleDarkMode }: StatsPanelProps) {
-  const { walkedIds, walkedStreetSummaries, undo, redo, canUndo, canRedo, lastAction } = useWalkedStreets();
+export function StatsPanel({ darkMode, onToggleDarkMode, onCollapse }: StatsPanelProps) {
+  const { walkedIds, walkedStreetSummaries, undo, redo, canUndo, canRedo, clearData, lastAction } = useWalkedStreets();
   const { dbReady, storageMode, cachedCount, clearCache, globalStats, loadingStats } = useStreetData();
+  const [confirmClearTarget, setConfirmClearTarget] = useState<'cache' | 'data' | null>(null);
 
   const overallStats = useMemo(
     () => calculateStableOverallStats(walkedIds, walkedStreetSummaries, globalStats),
@@ -27,17 +30,57 @@ export function StatsPanel({ darkMode, onToggleDarkMode }: StatsPanelProps) {
     [walkedIds, walkedStreetSummaries, globalStats]
   );
 
+  useEffect(() => {
+    if (!confirmClearTarget) return;
+
+    const timeout = window.setTimeout(() => {
+      setConfirmClearTarget(null);
+    }, 3500);
+
+    return () => window.clearTimeout(timeout);
+  }, [confirmClearTarget]);
+
+  const handleClearCache = async () => {
+    if (confirmClearTarget !== 'cache') {
+      setConfirmClearTarget('cache');
+      return;
+    }
+
+    setConfirmClearTarget(null);
+    await clearCache();
+  };
+
+  const handleClearData = () => {
+    if (confirmClearTarget !== 'data') {
+      setConfirmClearTarget('data');
+      return;
+    }
+
+    setConfirmClearTarget(null);
+    clearData();
+  };
+
   return (
     <div className="bg-white dark:bg-gray-900 h-full overflow-y-auto p-4">
       <div className="flex items-center justify-between mb-4">
         <h1 className="text-xl font-bold text-gray-900 dark:text-white">NYC Street Walker</h1>
-        <button
-          onClick={onToggleDarkMode}
-          className="p-2 rounded-lg bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-200 hover:bg-gray-200 dark:hover:bg-gray-700"
-          title={darkMode ? 'Switch to light mode' : 'Switch to dark mode'}
-        >
-          {darkMode ? '☀️' : '🌙'}
-        </button>
+        <div className="flex items-center gap-1">
+          <button
+            onClick={onToggleDarkMode}
+            className="p-2 rounded-lg bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-200 hover:bg-gray-200 dark:hover:bg-gray-700"
+            title={darkMode ? 'Switch to light mode' : 'Switch to dark mode'}
+          >
+            {darkMode ? '☀️' : '🌙'}
+          </button>
+          <button
+            onClick={onCollapse}
+            className="rounded-lg p-2 text-gray-500 hover:bg-gray-100 hover:text-gray-800 dark:text-gray-400 dark:hover:bg-gray-800 dark:hover:text-gray-100"
+            title="Collapse progress sidebar"
+            aria-label="Collapse progress sidebar"
+          >
+            <ChevronLeftIcon />
+          </button>
+        </div>
       </div>
 
       {/* Undo/Redo */}
@@ -65,6 +108,8 @@ export function StatsPanel({ darkMode, onToggleDarkMode }: StatsPanelProps) {
           Last: {lastAction.action === 'add' ? 'Marked' : 'Unmarked'} {lastAction.streetName}
         </div>
       )}
+
+      <CitiBikeStats />
 
       {/* Overall Progress */}
       <div className="mb-6">
@@ -113,15 +158,43 @@ export function StatsPanel({ darkMode, onToggleDarkMode }: StatsPanelProps) {
           <p>Cache: {storageMode === 'indexeddb' ? 'Street tiles' : 'Session memory'}</p>
           <p>Cached: {cachedCount.toLocaleString()} tiles</p>
         </div>
-        {cachedCount > 0 && (
-          <button
-            onClick={clearCache}
-            className="mt-2 text-xs text-red-500 hover:text-red-700 dark:text-red-400 dark:hover:text-red-300"
-          >
-            Clear cache
-          </button>
+        {(cachedCount > 0 || walkedIds.size > 0) && (
+          <div className="mt-2 flex gap-3">
+            {cachedCount > 0 && (
+              <button
+                onClick={handleClearCache}
+                className={`text-xs ${
+                  confirmClearTarget === 'cache'
+                    ? 'font-semibold text-red-700 dark:text-red-300'
+                    : 'text-red-500 hover:text-red-700 dark:text-red-400 dark:hover:text-red-300'
+                }`}
+              >
+                {confirmClearTarget === 'cache' ? 'Confirm clear cache' : 'Clear cache'}
+              </button>
+            )}
+            {walkedIds.size > 0 && (
+              <button
+                onClick={handleClearData}
+                className={`text-xs ${
+                  confirmClearTarget === 'data'
+                    ? 'font-semibold text-red-700 dark:text-red-300'
+                    : 'text-red-500 hover:text-red-700 dark:text-red-400 dark:hover:text-red-300'
+                }`}
+              >
+                {confirmClearTarget === 'data' ? 'Confirm clear data' : 'Clear data'}
+              </button>
+            )}
+          </div>
         )}
       </div>
     </div>
+  );
+}
+
+function ChevronLeftIcon() {
+  return (
+    <svg className="h-4 w-4" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+      <path d="m13 4-6 6 6 6" />
+    </svg>
   );
 }

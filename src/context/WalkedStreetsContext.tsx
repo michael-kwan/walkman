@@ -5,8 +5,11 @@ import {
   HistoryEntry,
   StreetSegment,
   StreetSummary,
-  getStreetSummary,
-  getStreetWalkId,
+  expandWalkedId,
+  expandWalkedIds,
+  getStreetMatchIds,
+  getStreetSummaries,
+  getStreetWalkIds,
 } from '../types';
 import { saveToLocalStorage, loadFromLocalStorage } from '../utils/storage';
 import { fetchStreetSummariesForWalkIds } from '../services/streetStats';
@@ -34,24 +37,31 @@ function reducer(state: AppState, action: AppAction): AppState {
   switch (action.type) {
     case 'TOGGLE_STREET': {
       const newWalkedIds = new Set(state.walkedIds);
-      const streetId = getStreetWalkId(action.street);
-      const wasWalked = newWalkedIds.has(streetId);
+      const streetIds = getStreetWalkIds(action.street);
+      const streetMatchIds = new Set(getStreetMatchIds(action.street));
+      const wasWalked = getStreetMatchIds(action.street).some(id => expandWalkedIds(newWalkedIds).has(id));
       const walkedStreetSummaries = mergeStreetSummaries(
         state.walkedStreetSummaries,
-        [getStreetSummary(action.street)]
+        getStreetSummaries(action.street)
       );
 
       if (wasWalked) {
-        newWalkedIds.delete(streetId);
+        for (const walkedId of Array.from(newWalkedIds)) {
+          if (expandWalkedId(walkedId).some(id => streetMatchIds.has(id))) {
+            newWalkedIds.delete(walkedId);
+          }
+        }
       } else {
-        newWalkedIds.add(streetId);
+        for (const streetId of streetIds) {
+          newWalkedIds.add(streetId);
+        }
       }
 
       const newHistory = state.history.slice(0, state.historyIndex + 1);
       newHistory.push({
         walkedIds: Array.from(newWalkedIds),
         action: wasWalked ? 'remove' : 'add',
-        streetId,
+        streetId: streetIds[0] ?? action.street.id,
         streetName: action.street.name,
       });
 

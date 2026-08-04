@@ -1,7 +1,13 @@
 import { useEffect, useRef } from 'react';
 import { useMap } from 'react-leaflet';
 import L from 'leaflet';
-import { StreetSegment, getStreetWalkId } from '../../types';
+import {
+  StreetSegment,
+  expandWalkedIds,
+  getStreetMatchIds,
+  getStreetWalkId,
+  streetMatchesWalkedIds,
+} from '../../types';
 import { useWalkedStreets } from '../../context/WalkedStreetsContext';
 import { getDataTileZoom, getStreetTile, getTileKey, latLngToTile, TileCoord } from '../../services/streetTiles';
 import { StreetTileLayer } from './StreetTileLayer';
@@ -41,6 +47,7 @@ class StreetGPUOverlay extends L.Layer {
   private hoverLookupPending = false;
   private zooming = false;
   private active = false;
+  private interactive = true;
 
   constructor(callbacks: StreetWebGLLayerCallbacks) {
     super();
@@ -49,6 +56,14 @@ class StreetGPUOverlay extends L.Layer {
 
   repaint(): void {
     this.requestRender();
+  }
+
+  setInteractive(interactive: boolean): void {
+    this.interactive = interactive;
+    if (!interactive) {
+      this.latestHoverLatLng = null;
+      this.setHoveredStreet(null);
+    }
   }
 
   override onAdd(map: L.Map): this {
@@ -197,7 +212,7 @@ class StreetGPUOverlay extends L.Layer {
     const { gl } = this.glResources;
     const size = this._map.getSize();
     const topLeft = this._map.containerPointToLayerPoint([0, 0]);
-    const walkedIds = this.callbacks.getWalkedIds();
+    const walkedIds = expandWalkedIds(this.callbacks.getWalkedIds());
     const greyVertices: number[] = [];
     const walkedVertices: number[] = [];
     const highlightCasingVertices: number[] = [];
@@ -210,8 +225,7 @@ class StreetGPUOverlay extends L.Layer {
         if (seenStreetIds.has(street.id)) continue;
         seenStreetIds.add(street.id);
 
-        const walkId = getStreetWalkId(street);
-        const isWalked = walkedIds.has(walkId);
+        const isWalked = streetMatchesWalkedIds(street, walkedIds);
         appendStreetVertices(
           street,
           isWalked ? walkedVertices : greyVertices,
@@ -221,7 +235,7 @@ class StreetGPUOverlay extends L.Layer {
           size
         );
 
-        if (walkId === this.hoveredStreetId) {
+        if (this.hoveredStreetId && getStreetMatchIds(street).includes(this.hoveredStreetId)) {
           appendStreetVertices(street, highlightCasingVertices, this._map, topLeft, widths.highlightCasing, size);
           appendStreetVertices(street, highlightVertices, this._map, topLeft, widths.highlight, size);
         }
@@ -241,9 +255,10 @@ class StreetGPUOverlay extends L.Layer {
   }
 
   private async handleClick(event: L.LeafletMouseEvent): Promise<void> {
+    if (!this.interactive) return;
     const nearest = await this.findNearestStreet(event.latlng);
 
-    if (!nearest) return;
+    if (!this.interactive || !nearest) return;
 
     this.callbacks.onStreetClick(nearest.street);
     this._map.openTooltip(nearest.street.name, event.latlng, {
@@ -255,6 +270,7 @@ class StreetGPUOverlay extends L.Layer {
   }
 
   private handleMouseMove(event: L.LeafletMouseEvent): void {
+    if (!this.interactive) return;
     this.latestHoverLatLng = event.latlng;
     if (!this.hoverLookupPending) {
       this.processHoverLookup();
@@ -269,12 +285,12 @@ class StreetGPUOverlay extends L.Layer {
   private async processHoverLookup(): Promise<void> {
     this.hoverLookupPending = true;
 
-    while (this.active && this.latestHoverLatLng) {
+    while (this.active && this.interactive && this.latestHoverLatLng) {
       const latlng = this.latestHoverLatLng;
       this.latestHoverLatLng = null;
       const nearest = await this.findNearestStreet(latlng, HOVER_TOLERANCE_PX);
 
-      if (!this.active) break;
+      if (!this.active || !this.interactive) break;
       if (this.latestHoverLatLng) continue;
 
       this.setHoveredStreet(nearest ? getStreetWalkId(nearest.street) : null);
@@ -585,7 +601,7 @@ function canUseWebGL(): boolean {
   return Boolean(canvas.getContext('webgl'));
 }
 
-export function StreetWebGLLayer() {
+export function StreetWebGLLayer({ interactive = true }: { interactive?: boolean }) {
   const map = useMap();
   const { walkedIds, toggleStreet } = useWalkedStreets();
   const supportsWebGLRef = useRef<boolean | null>(null);
@@ -609,6 +625,10 @@ export function StreetWebGLLayer() {
   }, [toggleStreet]);
 
   useEffect(() => {
+    layerRef.current?.setInteractive(interactive);
+  }, [interactive]);
+
+  useEffect(() => {
     if (!supportsWebGLRef.current) return;
 
     const layer = new StreetGPUOverlay({
@@ -617,6 +637,7 @@ export function StreetWebGLLayer() {
     });
 
     layer.addTo(map);
+    layer.setInteractive(interactive);
     layerRef.current = layer;
 
     return () => {
@@ -626,7 +647,7 @@ export function StreetWebGLLayer() {
   }, [map]);
 
   if (!supportsWebGLRef.current) {
-    return <StreetTileLayer />;
+    return <StreetTileLayer interactive={interactive} />;
   }
 
   return null;

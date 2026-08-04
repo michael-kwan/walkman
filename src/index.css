@@ -35,6 +35,39 @@ html, body, #root {
   color: #f3f4f6;
 }
 
+.citibike-tooltip {
+  border: 0;
+  border-radius: 8px;
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.18);
+  padding: 7px 9px;
+  color: #172554;
+  font-size: 12px;
+}
+
+.citibike-tooltip strong,
+.citibike-tooltip span {
+  display: block;
+}
+
+.citibike-tooltip span {
+  margin-top: 2px;
+  color: #64748b;
+  font-size: 10px;
+}
+
+.dark .citibike-tooltip {
+  background: #111827;
+  color: #eff6ff;
+}
+
+.dark .citibike-tooltip span {
+  color: #94a3b8;
+}
+
+.dark .citibike-tooltip::before {
+  border-top-color: #111827;
+}
+
 /* Custom scrollbar for dark mode */
 .dark ::-webkit-scrollbar {
   width: 8px;

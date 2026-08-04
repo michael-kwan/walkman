@@ -1,7 +1,13 @@
 import { useEffect, useRef } from 'react';
 import { useMap } from 'react-leaflet';
 import L from 'leaflet';
-import { StreetSegment, getStreetWalkId } from '../../types';
+import {
+  StreetSegment,
+  expandWalkedIds,
+  getStreetMatchIds,
+  getStreetWalkId,
+  streetMatchesWalkedIds,
+} from '../../types';
 import { useWalkedStreets } from '../../context/WalkedStreetsContext';
 import { getDataTileZoom, getStreetTile, latLngToTile, TileCoord } from '../../services/streetTiles';
 
@@ -41,6 +47,7 @@ class StreetCanvasLayer extends L.GridLayer {
   private latestHoverLatLng: L.LatLng | null = null;
   private hoverLookupPending = false;
   private active = false;
+  private interactive = true;
 
   constructor(callbacks: StreetCanvasLayerCallbacks) {
     super({
@@ -60,6 +67,14 @@ class StreetCanvasLayer extends L.GridLayer {
   repaint(): void {
     for (const tile of this.renderedTiles.values()) {
       this.paintTile(tile);
+    }
+  }
+
+  setInteractive(interactive: boolean): void {
+    this.interactive = interactive;
+    if (!interactive) {
+      this.latestHoverLatLng = null;
+      this.setHoveredStreet(null);
     }
   }
 
@@ -166,13 +181,13 @@ class StreetCanvasLayer extends L.GridLayer {
   private drawStreetGroup(tile: RenderedTile, walkedOnly: boolean): void {
     const tileSize = this.getTileSize();
     const tileOrigin = L.point(tile.coords.x * tileSize.x, tile.coords.y * tileSize.y);
-    const walkedIds = this.callbacks.getWalkedIds();
+    const walkedIds = expandWalkedIds(this.callbacks.getWalkedIds());
 
     tile.context.lineCap = 'round';
     tile.context.lineJoin = 'round';
 
     for (const street of tile.streets) {
-      const isWalked = walkedIds.has(getStreetWalkId(street));
+      const isWalked = streetMatchesWalkedIds(street, walkedIds);
       if (isWalked !== walkedOnly) continue;
       this.drawStreet(street, tile, tileOrigin, isWalked);
     }
@@ -217,7 +232,7 @@ class StreetCanvasLayer extends L.GridLayer {
     tile.context.lineJoin = 'round';
 
     for (const street of tile.streets) {
-      if (getStreetWalkId(street) !== this.hoveredStreetId) continue;
+      if (!this.hoveredStreetId || !getStreetMatchIds(street).includes(this.hoveredStreetId)) continue;
       this.drawStreetHighlight(street, tile, tileOrigin);
     }
 
@@ -310,9 +325,10 @@ class StreetCanvasLayer extends L.GridLayer {
   }
 
   private async handleClick(event: L.LeafletMouseEvent): Promise<void> {
+    if (!this.interactive) return;
     const nearest = await this.findNearestStreet(event.latlng);
 
-    if (!nearest) return;
+    if (!this.interactive || !nearest) return;
 
     this.callbacks.onStreetClick(nearest.street);
     this._map.openTooltip(nearest.street.name, event.latlng, {
@@ -324,6 +340,7 @@ class StreetCanvasLayer extends L.GridLayer {
   }
 
   private handleMouseMove(event: L.LeafletMouseEvent): void {
+    if (!this.interactive) return;
     this.latestHoverLatLng = event.latlng;
     if (!this.hoverLookupPending) {
       this.processHoverLookup();
@@ -338,12 +355,12 @@ class StreetCanvasLayer extends L.GridLayer {
   private async processHoverLookup(): Promise<void> {
     this.hoverLookupPending = true;
 
-    while (this.active && this.latestHoverLatLng) {
+    while (this.active && this.interactive && this.latestHoverLatLng) {
       const latlng = this.latestHoverLatLng;
       this.latestHoverLatLng = null;
       const nearest = await this.findNearestStreet(latlng, HOVER_TOLERANCE_PX);
 
-      if (!this.active) break;
+      if (!this.active || !this.interactive) break;
       if (this.latestHoverLatLng) continue;
 
       this.setHoveredStreet(nearest ? getStreetWalkId(nearest.street) : null);
@@ -369,7 +386,7 @@ class StreetCanvasLayer extends L.GridLayer {
   }
 
   private tileHasStreet(tile: RenderedTile, streetId: string | null): boolean {
-    return Boolean(streetId && tile.streets.some(street => getStreetWalkId(street) === streetId));
+    return Boolean(streetId && tile.streets.some(street => getStreetMatchIds(street).includes(streetId)));
   }
 
   private async findNearestStreet(
@@ -447,7 +464,7 @@ function distanceToSegment(point: L.Point, start: L.Point, end: L.Point): number
   return point.distanceTo(projection);
 }
 
-export function StreetTileLayer() {
+export function StreetTileLayer({ interactive = true }: { interactive?: boolean }) {
   const map = useMap();
   const { walkedIds, toggleStreet } = useWalkedStreets();
   const walkedIdsRef = useRef(walkedIds);
@@ -464,12 +481,17 @@ export function StreetTileLayer() {
   }, [toggleStreet]);
 
   useEffect(() => {
+    layerRef.current?.setInteractive(interactive);
+  }, [interactive]);
+
+  useEffect(() => {
     const layer = new StreetCanvasLayer({
       getWalkedIds: () => walkedIdsRef.current,
       onStreetClick: street => toggleStreetRef.current(street),
     });
 
     layer.addTo(map);
+    layer.setInteractive(interactive);
     layerRef.current = layer;
 
     return () => {

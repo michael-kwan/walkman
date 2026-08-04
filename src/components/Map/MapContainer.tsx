@@ -3,7 +3,9 @@ import { MapContainer as LeafletMap, TileLayer, useMap, useMapEvents } from 'rea
 import 'leaflet/dist/leaflet.css';
 import { StreetWebGLLayer } from './StreetWebGLLayer';
 import { Controls } from './Controls';
+import { CitiBikeLayer } from './CitiBikeLayer';
 import { useStreetData } from '../../context/StreetDataContext';
+import { useCitiBike } from '../../context/CitiBikeContext';
 
 const NYC_CENTER: [number, number] = [40.7128, -73.9560];
 const DEFAULT_ZOOM = 14;
@@ -16,6 +18,7 @@ const DARK_TILES = 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.pn
 
 interface MapContainerProps {
   darkMode: boolean;
+  onCitiBikeStationSelect: () => void;
 }
 
 function BoundsTracker() {
@@ -57,8 +60,35 @@ function BoundsTracker() {
   return null;
 }
 
-export function MapContainerComponent({ darkMode }: MapContainerProps) {
+function MapResizeTracker() {
+  const map = useMap();
+
+  useEffect(() => {
+    const observer = new ResizeObserver(() => map.invalidateSize({ pan: false }));
+    observer.observe(map.getContainer());
+    return () => observer.disconnect();
+  }, [map]);
+
+  return null;
+}
+
+export function MapContainerComponent({ darkMode, onCitiBikeStationSelect }: MapContainerProps) {
   const { loading, error } = useStreetData();
+  const {
+    visible,
+    dataset,
+    selectedStationId,
+    direction,
+    hoveredFlowStationId,
+    selectedFlowStationId,
+    flows,
+    selectStation,
+  } = useCitiBike();
+
+  const selectCitiBikeStation = useCallback((stationId: string) => {
+    selectStation(stationId);
+    onCitiBikeStationSelect();
+  }, [onCitiBikeStationSelect, selectStation]);
 
   return (
     <div className="relative w-full h-full">
@@ -77,8 +107,19 @@ export function MapContainerComponent({ darkMode }: MapContainerProps) {
           maxNativeZoom={MAX_NATIVE_TILE_ZOOM}
           maxZoom={MAX_ZOOM}
         />
+        <MapResizeTracker />
         <BoundsTracker />
-        <StreetWebGLLayer />
+        <StreetWebGLLayer interactive={!visible} />
+        {visible && dataset && (
+          <CitiBikeLayer
+            dataset={dataset}
+            selectedStationId={selectedStationId}
+            direction={direction}
+            highlightedFlowStationId={hoveredFlowStationId ?? selectedFlowStationId}
+            flows={flows}
+            onSelectStation={selectCitiBikeStation}
+          />
+        )}
         <Controls />
       </LeafletMap>
 

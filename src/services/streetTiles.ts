@@ -1,4 +1,4 @@
-import { StreetSegment } from '../types';
+import { StreetSegment, getStreetWalkIds } from '../types';
 
 export interface MapBounds {
   north: number;
@@ -433,9 +433,12 @@ function mergeStreetComponent(component: number[], streets: StreetSegment[]): St
   const orderedGeometry = orderStreetComponentGeometry(componentSet, streets, nodeEdges, startNode);
   const endpoints = getMergedEndpoints(startNode, orderedGeometry.endNode);
   const sortedIds = component.map(index => streets[index].id).sort();
+  const walkIds = uniqueStrings(component.flatMap(index => getStreetWalkIds(streets[index])));
 
   return {
     id: `m:${sortedIds.join('.')}`,
+    walkIds,
+    renderIds: sortedIds,
     name: firstStreet.name,
     borough: firstStreet.borough,
     fromNodeId: endpoints.fromNodeId,
@@ -549,6 +552,10 @@ function parseEndpointNodeKey(nodeKey: string): { id: string; level: string } | 
 
 function normalizeStreetName(name: string): string {
   return name.trim().toUpperCase().replace(/\s+/g, ' ');
+}
+
+function uniqueStrings(values: string[]): string[] {
+  return Array.from(new Set(values.filter(Boolean)));
 }
 
 function getMaxAllowableOffset(zoom: number): string {
